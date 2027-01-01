@@ -29,12 +29,16 @@
      - Update from Stream (e.g deported update via SD, http or gzupdater)
 
 */
-
+// ***** => Check
+//#define CORE_DEBUG_LEVEL ARDUHAL_LOG_LEVEL_VERBOSE
+//#define ARDUHAL_LOG_LEVEL ARDUHAL_LOG_LEVEL_VERBOSE
+// ***** <= Check
 #include "CDCesp32FOTA.hpp"
-// include ESP32CertBundle Arduino library for root CA certificates management
-#include <esp32_cert_bundle.h>
 
-
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+  #include "psa/crypto.h"
+  #include "mbedtls/pk.h"
+#else
 // arduino-esp32 core 2.x => 3.x migration
 #if __has_include("md_wrap.h")
   #include "md_wrap.h"
@@ -42,6 +46,7 @@
   #include "mbedtls/pk.h"
   #include "mbedtls/md.h"
   #include "mbedtls/md_internal.h"
+#endif
 #endif
 // arduino-esp32 core 2.x => 3.x migration
 #if !defined SPI_FLASH_SEC_SIZE
@@ -252,6 +257,17 @@ void esp32FOTA::useBundledCerts(bool enable)
         _cfg.root_ca = nullptr;  // disable custom CA
     }
 }
+
+// to use a custom certificate root bundle
+void esp32FOTA::useCertificateBundle(uint8_t *bundle, size_t size )
+{
+    if (bundle !=nullptr) {
+        useBundledCerts(true);
+        _cfg.cert_bundle = bundle;
+        _cfg.cert_bundle_size = size;
+}
+}
+
 void esp32FOTA::handle()
 {
   if ( execHTTPcheck() ) {
@@ -259,12 +275,111 @@ void esp32FOTA::handle()
   }
 }
 
+bool esp32FOTA::dataPartitionBackup( const esp_partition_t* partition, bool recoverPartition )
+{
+    if( !partition ) {
+        log_e( "Could not find data partition!" );
+        return false;
+    }
+    int bytestoread = SPI_FLASH_SEC_SIZE;
+    int bytesread = 0;
+    int size = partition->size;
+    const esp_partition_t* sourcePartition = nullptr;
+    const esp_partition_t* destinationPartition = nullptr;
+
+    if (recoverPartition) {
+        // Recovering from a previous backed up data partition
+        sourcePartition = esp_ota_get_next_update_partition(esp_ota_get_running_partition());
+        destinationPartition = partition;
+        log_i("Recover data partition from OTA partition.");
+    } else {
+        // Do a data to OTA backup so also do some extra checks
+        sourcePartition = partition;
+        destinationPartition = esp_ota_get_next_update_partition(esp_ota_get_running_partition()); 
+        log_i("Backup data partition to OTA partition.");
+        if (destinationPartition == NULL)
+        {
+            log_e( "No free OTA partion available for data backup!" );
+            return false;
+        }
+
+        if (destinationPartition->readonly)
+        {
+            log_e( "Backup partition is set to readonly!" );
+            return false;
+        }
+
+        if (destinationPartition->size < partition->size)
+        {
+            log_e( "Backup partition (%d) too small for data partition (%d).", backup_partition->size,  partition->size);
+            return false;
+        }
+    }
+
+    if (!ESP.partitionEraseRange(destinationPartition, 0, partition->size)) {
+        log_e( "Erase destination partition failed!" );
+        return false;
+    }
+
+    uint8_t *_buffer = (uint8_t*)malloc(SPI_FLASH_SEC_SIZE);
+    if(!_buffer){
+        log_e( "malloc failed" );
+        return false;
+    }
+
+    while( bytestoread > 0 ) {
+        log_v( "Left: %i (%i)               \r", size, bytestoread );
+
+        if ( ESP.partitionRead( sourcePartition, bytesread, (uint32_t*)_buffer, bytestoread ) ) {
+            // Debug output for the purpose of comparing with file
+            #if ARDUHAL_LOG_LEVEL >= ARDUHAL_LOG_LEVEL_VERBOSE
+            for( int i = 0; i < bytestoread; i++ ) {
+              if( ( i % 16 ) == 0 ) {
+                log_v( "\r\n0x%08x\t", i + bytesread );
+              }
+                log_v( "%02x ", (uint8_t*)_buffer[i] );
+            }
+            #endif
+            if (!ESP.partitionWrite(destinationPartition, bytesread, (uint32_t*)_buffer, bytestoread)) {
+                log_e("Write to destination partition failed at: %d", bytesread);
+                free(_buffer);
+                return false;
+            }
+            bytesread = bytesread + bytestoread;
+            size = size - bytestoread;
+
+            if( size <= SPI_FLASH_SEC_SIZE ) {
+                bytestoread = size;
+            }
+        } else {
+            log_e("Read from source partition failed at: %d", bytesread);
+            free(_buffer);
+            return false;
+        }
+    }
+
+    free( _buffer );
+
+    return true;
+}
 
 // SHA-Verify the OTA partition after it's been written
 // https://techtutorialsx.com/2018/05/10/esp32-arduino-mbed-tls-using-the-sha-256-algorithm/
 // https://github.com/ARMmbed/mbedtls/blob/development/programs/pkey/rsa_verify.c
 bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *signature, uint32_t firmware_size )
 {
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_key_id_t key_id = 0;
+    mbedtls_pk_context pk;
+    mbedtls_pk_init(&pk);
+    psa_status_t status = psa_crypto_init();
+    if (status != PSA_SUCCESS) {
+        log_e("psa_crypto_init failed!");
+        return false;
+    }
+#endif
+
     if( !partition ) {
         log_e( "Could not find update partition!" );
         return false;
@@ -282,7 +397,29 @@ bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *s
         log_e("Unable to get public key, can't validate!");
         return false;
     }
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+    if (mbedtls_pk_parse_public_key(&pk, (const unsigned char *)pubkeystr, pubkeylen) != 0)
+    {
+        log_e( "Parsing public key failed\n  ! mbedtls_pk_parse_public_key (%d bytes)\n%s", pubkeylen, pubkeystr );
+    }
 
+    //const uint8_t* pubkeybytes = reinterpret_cast<const uint8_t*>(pubkeystr);
+
+    psa_set_key_type(&attributes, PSA_KEY_TYPE_RSA_PUBLIC_KEY);
+    psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_VERIFY_HASH | PSA_KEY_USAGE_VERIFY_MESSAGE);
+    // Use PSA_ALG_RSA_PSS(PSA_ALG_SHA_256) if using RSA-PSS instead of PKCS#1 v1.5
+    psa_set_key_algorithm(&attributes, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256));
+
+    status = mbedtls_pk_import_into_psa(&pk, &attributes, &key_id);
+    //status = psa_import_key(&attributes, pubkeybytes, sizeof(pubkeybytes), &key_id);
+    if (status != PSA_SUCCESS) {
+        log_e("psa_import_key failed!");
+        return false;
+    }
+    psa_reset_key_attributes(&attributes);
+    
+    psa_hash_operation_t hash_op = PSA_HASH_OPERATION_INIT;
+#else
     log_d("Creating mbedtls context");
 
     mbedtls_pk_context pk;
@@ -308,16 +445,25 @@ bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *s
     mbedtls_md_init( &rsa );
     mbedtls_md_setup( &rsa, mdinfo, 0 );
     mbedtls_md_starts( &rsa );
+#endif
 
     int bytestoread = SPI_FLASH_SEC_SIZE;
     int bytesread = 0;
     int size = firmware_size;
-
     uint8_t *_buffer = (uint8_t*)malloc(SPI_FLASH_SEC_SIZE);
     if(!_buffer){
         log_e( "malloc failed" );
         return false;
     }
+
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+    status = psa_hash_setup(&hash_op, PSA_ALG_SHA_256);
+    if (status != PSA_SUCCESS) {
+        log_e("psa_hash_setup failed!");
+        psa_destroy_key(key_id);
+        return false;
+    }
+#endif
 
     log_d("Parsing content");
 
@@ -334,7 +480,17 @@ bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *s
               log_v( "%02x ", (uint8_t*)_buffer[i] );
             }
 
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+            status = psa_hash_update(&hash_op, (uint8_t*)_buffer, bytestoread);
+            if (status != PSA_SUCCESS) {
+                log_e("psa_hash_update failed!");
+                psa_hash_abort(&hash_op);
+                psa_destroy_key(key_id);
+                return false;
+            }
+#else
             mbedtls_md_update( &rsa, (uint8_t*)_buffer, bytestoread );
+#endif
 
             bytesread = bytesread + bytestoread;
             size = size - bytestoread;
@@ -344,12 +500,48 @@ bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *s
             }
         } else {
             log_e( "partitionRead failed!" );
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+            psa_hash_abort(&hash_op);
+            psa_destroy_key(key_id);
+#endif
             return false;
         }
     }
 
     free( _buffer );
 
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+    unsigned char *hash = (unsigned char*)malloc(PSA_HASH_LENGTH(PSA_ALG_SHA_256));
+    size_t hash_len = 0;
+    if(!hash){
+        log_e( "malloc failed" );
+        psa_hash_abort(&hash_op);
+        psa_destroy_key(key_id);
+        return false;
+    }
+
+    status = psa_hash_finish(&hash_op, hash, PSA_HASH_LENGTH(PSA_ALG_SHA_256), &hash_len);
+    if (status != PSA_SUCCESS) {
+        log_e("psa_hash_finish failed: %d", status);
+        psa_hash_abort(&hash_op);
+        psa_destroy_key(key_id);
+        return false;
+    }
+
+    status = psa_verify_hash( key_id, PSA_ALG_RSA_PKCS1V15_SIGN(PSA_ALG_SHA_256), hash, hash_len, signature, _cfg.signature_len );
+    psa_destroy_key(key_id);
+
+    if (status == PSA_SUCCESS) {
+        log_i("Signature is VALID.");
+        return true;
+    } else if (status == PSA_ERROR_INVALID_SIGNATURE) {
+        log_w("Signature is INVALID.");
+        return false;
+    }
+    
+    log_e("psa_verify_hash error: %d", status);
+    return false;
+#else
     unsigned char *hash = (unsigned char*)malloc( mdinfo->size );
     if(!hash){
         log_e( "malloc failed" );
@@ -371,10 +563,8 @@ bool esp32FOTA::validate_sig( const esp_partition_t* partition, unsigned char *s
     ESP.partitionEraseRange( partition, 0, ENCRYPTED_BLOCK_SIZE);
 
     return false;
+#endif
 }
-
-
-
 
 bool esp32FOTA::setupHTTP( const char* url )
 {
@@ -396,16 +586,27 @@ bool esp32FOTA::setupHTTP( const char* url )
            ================================ */
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
         if (!https_initialized && _cfg.use_bundled_certs) {
-            // Modified to use ESP32CertBundle Arduino library
+            // Modified to use custom cert bundle
+            if (_cfg.cert_bundle != nullptr) {
+                log_i("Using custom certificate bundle (%u bytes)", x509_crt_bundle_len);
 
-            if (x509_crt_bundle != nullptr) {
-                log_i("Using built-in ESP-IDF certificate bundle (%u bytes)", x509_crt_bundle_len);
-
-                _client.setCACertBundle(x509_crt_bundle, x509_crt_bundle_len);
+                _client.setCACertBundle(_cfg.cert_bundle, _cfg.cert_bundle_size);
                 _http.begin(_client, url);
                 https_initialized = true;
             } else {
-                log_w("Bundled certs requested, but CA bundle not linked. Falling back.");
+                __attribute__((weak)) extern const uint8_t ca_cert_bundle_start[] asm("_binary_ca_cert_bundle_start");
+                __attribute__((weak)) extern const uint8_t ca_cert_bundle_end[]   asm("_binary_ca_cert_bundle_end");
+
+                if (ca_cert_bundle_start != nullptr && ca_cert_bundle_end != nullptr) {
+                    size_t bundle_size = ca_cert_bundle_end - ca_cert_bundle_start;
+                    log_i("Using built-in ESP-IDF certificate bundle (%u bytes)", bundle_size);
+
+                    _client.setCACertBundle(ca_cert_bundle_start, bundle_size);
+                    _http.begin(_client, url);
+                    https_initialized = true;
+                } else {
+                    log_w("Bundled certs requested, but CA bundle not linked. Falling back.");
+                }
             }
         }
 #endif
@@ -448,6 +649,9 @@ bool esp32FOTA::setupHTTP( const char* url )
         }
 
     } else {
+#if ESP_ARDUINO_VERSION_MAJOR >= 4
+        _http.setInsecure();
+#endif
         _http.begin(url);
     }
 
@@ -563,6 +767,7 @@ bool esp32FOTA::execSPIFFSOTA()
 
 bool esp32FOTA::execOTA( int partition, bool restart_after )
 {
+    bool dataPartitionBackedUp = false;
     // health checks
     if( partition != U_SPIFFS && partition != U_FLASH ) {
         log_e("Bad partition number: %i or empty URL, aborting", partition);
@@ -613,7 +818,12 @@ bool esp32FOTA::execOTA( int partition, bool restart_after )
         updateSize -= _cfg.signature_len;
     }
 
-    // If using compression, the size is implicitely unknown
+    if (partition == U_SPIFFS) {
+        getPartition( partition );
+        if (_target_partition != nullptr) dataPartitionBackedUp = dataPartitionBackup(_target_partition);
+    }
+
+    // If using compression, the size is implicitly unknown
     size_t fwsize = mode_z ? UPDATE_SIZE_UNKNOWN : updateSize;       // fw_size is unknown if we have a compressed image
 
     bool canBegin = F_canBegin();
@@ -653,12 +863,14 @@ bool esp32FOTA::execOTA( int partition, bool restart_after )
     } else {
         log_e("Written only : %d/%d Premature end of stream?", written, updateSize);
         F_abort();
+        if (dataPartitionBackedUp && (_target_partition != nullptr)) dataPartitionBackup(_target_partition, true);
         delete[] signature;
         return false;
     }
 
     if (!F_UpdateEnd()) {
         log_e("An Update Error Occurred. Error #: %d", F_Update.getError());
+        if (dataPartitionBackedUp && (_target_partition != nullptr)) dataPartitionBackup(_target_partition, true);
         delete[] signature;
         return false;
     }
@@ -701,6 +913,8 @@ bool esp32FOTA::execOTA( int partition, bool restart_after )
             // erase partition
             esp_partition_erase_range( _target_partition, _target_partition->address, _target_partition->size );
 
+            if (dataPartitionBackedUp && (_target_partition != nullptr)) dataPartitionBackup(_target_partition, true);
+
             if( onUpdateCheckFail ) onUpdateCheckFail( partition, CHECK_SIG_ERROR_VALIDATION_FAILED );
 
             log_e("Signature check failed!");
@@ -727,6 +941,7 @@ bool esp32FOTA::execOTA( int partition, bool restart_after )
         return true;
     } else {
         log_e("Update not finished! Something went wrong!");
+        if (dataPartitionBackedUp && (_target_partition != nullptr)) dataPartitionBackup(_target_partition, true);
     }
     return false;
 }

@@ -124,11 +124,15 @@
 
 // PWM Configuration
 #define CDC_PWM_FREQUENCY 1000
-#define CDC_PWM_RESOLUTION 8 // (0 to 255)
+#define CDC_PWM_RESOLUTION 8 // bits
 #define CDC_PWM_DUTY_MINIMUM 0
-#define CDC_PWM_DUTY_MAXIMUM (2 ^ CDC_PWM_RESOLUTION) - 1
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+#define CDC_PWM_DUTY_MAXIMUM (2 ^ CDC_PWM_RESOLUTION)
+#else
+#define CDC_PWM_DUTY_MAXIMUM ((2 ^ (CDC_PWM_RESOLUTION)) - 1)
+#endif // ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
 
-// LIttleFS Configuration files
+// LittleFS Configuration files
 #define CDC_CONFIG_FILE "/CDCConfig.json"
 #define CDC_WIFI_CONFIG "/CDCWiFi.json"
 
@@ -158,94 +162,13 @@
 #ifdef CDC_ENABLE_HTTP_OTA
 #define CDC_NO_FW_UPDATE_RESPONSE "NOFWUPDATE"
 #define CDC_HTTP_OTA_ROOT_CA_FILE "/root_ca.pem"     // Can be placed in the data partition to override the default below
+#define CDC_CODE_SIG_KEY_FILE "/sig_key.pem"          // Public key to verify signature on new FW
 #else // CDC_ENABLE_HTTP_OTA
 #define CDC_NO_FW_UPDATE_RESPONSE "NOSUPPORT"
 #endif  // CDC_ENABLE_HTTP_OTA
 
-
-// units - HTML Escaped
-#define CDC_UNITS_DEGREES "&deg;"
-#define CDC_UNITS_DEGREES_C "&deg;C"
-#define CDC_UNITS_PERCENT "&percnt;"
-#define CDC_UNITS_MILLISEC "msec"
-#define CDC_UNITS_SECOND "sec"
-#define CDC_UNITS_MINUTE "min"
-#define CDC_UNITS_NONE ""
-
 #define CDC_NA "--"
 #define CDC_BLANK ""
-
-// CDC Commands
-#define CDC_CMD_TMFL 0   // Filelist
-#define CDC_CMD_WICON 1  // Weather Icon
-#define CDC_CMD_WDESC 2  // Weather description
-#define CDC_CMD_ATPQ 3   // ambient temperature
-#define CDC_CMD_HU 4     // humidity
-#define CDC_CMD_DP 5     // Dew point
-#define CDC_CMD_SP 6     // set point
-#define CDC_CMD_TPO 7    // Track Point Offset
-#define CDC_CMD_TKR 8    // Tracking Range
-#define CDC_CMD_DCO 9    // Dew Controller Output
-#define CDC_CMD_WS 10    // Weather source
-#define CDC_CMD_LQT 11   // last weather query time
-#define CDC_CMD_LQD 12   // last weather query date
-#define CDC_CMD_QN 13    // Query Weather Now (Set only command)
-#define CDC_CMD_FW 14    // firmware version
-#define CDC_CMD_HP 15    // Heap size
-#define CDC_CMD_LFS 16   // LittleFS remaining space
-#define CDC_CMD_DCM 17   // dew controller mode
-#define CDC_CMD_DCTM 18  // dew controller temperature mode
-#define CDC_CMD_SPM 19   // dew controller set point mode
-#define CDC_CMD_WQE 20   // Weather query every
-#define CDC_CMD_UOE 21   // update outputs every
-#define CDC_CMD_WAPI 22  // Weather API URL
-#define CDC_CMD_WIURL 23 // Weather Icon URL
-#define CDC_CMD_WKEY 24  // Weather API Key
-#define CDC_CMD_LAT 25   // Location latitude
-#define CDC_CMD_LON 26   // Location longitude
-#define CDC_CMD_LNM 27   // Location name
-#define CDC_CMD_TMZ 28   // Location time zone (seconds)
-#define CDC_CMD_DST 29   // Location DST offset (seconds)
-#define CDC_CMD_LED 30   // Status LED GPIO pin
-#define CDC_CMD_NTP 31   // NTP serverName
-#define CDC_CMD_OMIN 32  // DC Min output
-#define CDC_CMD_OMAX 33  // DC Max output
-#define CDC_CMD_CDT 34   // Current Date Time
-#define CDC_CMD_ATPX 35  // External Temperature (Usually set by outside call to API)
-#define CDC_CMD_CTP 36   // Current temperature track point based on DC settings
-#define CDC_CMD_WUL 37   // Name or location of weather station from last weather query
-#define CDC_CMD_CLC 38   // Cloud Coverage in percent *** Deprecated in V2.0 ***
-#define CDC_CMD_LWUT 39  // Last weather update time taken from query result
-#define CDC_CMD_LWUD 40  // Last weather update date taken from query result
-#define CDC_CMD_UPT 41   // return uptime in hh:mm:ss:msec
-#define CDC_CMD_WIFI 42  // WIFI mode AP (Access Point) or STA (Station Mode)
-#define CDC_CMD_IP 43    // IP Address
-#define CDC_CMD_HN 44    // Host name
-#define CDC_CMD_WQEN 45  // Weather Query Enabled (false = 0, true = 1)
-#define CDC_CMD_CPP0 46  // Controller Output 0 to Pin mapping
-#define CDC_CMD_CPP1 47  // Controller Output 1 to Pin mapping
-#define CDC_CMD_CPP2 48  // Controller Output 2 to Pin mapping
-#define CDC_CMD_CPP3 49  // Controller Output 3 to Pin mapping
-#define CDC_CMD_CPP4 50  // Controller Output 4 to Pin mapping
-#define CDC_CMD_CPP5 51  // Controller Output 5 to Pin mapping
-#define CDC_CMD_CPM0 52  // Controller Output 0 Mode (0 = Disabled, 1 = Controller) - GET only
-#define CDC_CMD_CPM1 53  // Controller Output 1 Mode (0 = Disabled, 1 = Controller) - GET only
-#define CDC_CMD_CPM2 54  // Controller Output 2 Mode (0 = Disabled, 1 = Controller, 2 = PWM, 3 = Boolean)
-#define CDC_CMD_CPM3 55  // Controller Output 3 Mode (0 = Disabled, 1 = Controller, 2 = PWM, 3 = Boolean)
-#define CDC_CMD_CPM4 56  // Controller Output 4 Mode (0 = Disabled, 1 = Controller, 2 = PWM, 3 = Boolean)
-#define CDC_CMD_CPM5 57  // Controller Output 5 Mode (0 = Disabled, 1 = Controller, 2 = PWM, 3 = Boolean)
-#define CDC_CMD_CPO0 58  // Controller Output Power 0 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_CPO1 59  // Controller Output Power 1 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_CPO2 60  // Controller Output Power 2 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_CPO3 61   // Controller Output Power 3 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_CPO4 62   // Controller Output Power 4 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_CPO5 63   // Controller Output Power 5 (Mode dependent: -1, 0 - 100, 0 or 1)
-#define CDC_CMD_PWDH 64   // Password Hash
-#define CDC_CMD_LEDH 65   // Status LED High, if 1 then HIGH = 1 if 0 then HIGH = 0 (LOW is opposite)
-#define CDC_CMD_FWUP 66   // Firmware Update GET returns 1=yes 0=no POST initiates update PWD Hash required
-#define CDC_CMD_UURL 67   // Update URL - points to the HTTP OTA update manifest.json
-#define CDC_CMD_SDAP 68   // Humidity Sensor SDA pin for internal sensor
-#define CDC_CMD_SCLP 69    // Humidity Sensor SCL pin for internal sensor
 
 // Constants for calculating Dew Point from Temperature & Humidity
 #define CDC_MC_A 17.625

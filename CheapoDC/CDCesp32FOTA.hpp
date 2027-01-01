@@ -228,6 +228,8 @@ struct FOTAConfig_t
   bool         allow_reuse { true };
   bool         use_http10 { false }; // Use HTTP 1.0 (WARNING: setting to 'true' disables chunked transfers)
   bool         use_bundled_certs { false };   // use built-in ESP-IDF CA bundle
+  uint8_t*     cert_bundle { nullptr };  // if nullptr use built-in ESP-IDF bundle else use custom bundle
+  size_t       cert_bundle_size { 0 };  // Size of custom cert bundle.
   FOTAConfig_t() = default;
 };
 
@@ -296,6 +298,9 @@ public:
 
   // enable bundled CA certificates
   void useBundledCerts(bool enable = true);
+
+  // to use a custom certificate root bundle
+  void useCertificateBundle(uint8_t *bundle, size_t size );
 
   typedef std::function<void(size_t,size_t)> ProgressCallback_cb; // size_t progress, size_t size
   void setProgressCb(ProgressCallback_cb fn) { onOTAProgress = fn; } // callback setter
@@ -402,6 +407,7 @@ private:
   void getPartition( int update_partition );
 
   bool validate_sig( const esp_partition_t* partition, unsigned char *signature, uint32_t firmware_size );
+  bool dataPartitionBackup( const esp_partition_t* partition, bool recoverPartition = false );
 
   // temporary partition holder for signature check operations
   const esp_partition_t* _target_partition = nullptr;

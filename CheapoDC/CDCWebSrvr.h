@@ -7,9 +7,9 @@
 #ifndef MY_CDCWEBSRVR
 #define MY_CDCWEBSRVR
 #include <Arduino.h>
-#include <AsyncTCP.h>
-#include <ESPAsyncWebServer.h>
-#include "CDCdefines.h"
+//#include <AsyncTCP.h>
+//#include <ESPAsyncWebServer.h>
+//#include "CDCdefines.h"
 
 // Webserver and TCP for Web UI and API
 class CDCWebServer;

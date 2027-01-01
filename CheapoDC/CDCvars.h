@@ -9,9 +9,9 @@
 
 #include <Arduino.h>
 //#include <ESP32Time.h>
-#include "CDCdefines.h"
-#include "CDCSetup.h"
-#include "CDController.h"
+//#include "CDCdefines.h"
+//#include "CDCSetup.h"
+//#include "CDController.h"
 
 extern char        programName[];    // Program name
 extern char        programVersion[];        // program version

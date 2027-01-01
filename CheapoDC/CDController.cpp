@@ -262,7 +262,7 @@ bool dewController::setControllerPinOutput(int controllerPin, int output)
             LOG_ERROR("setControllerPinOutput", "Invalid PWM output value: " << output);
             return false;
         } else {
-            int PWMDutyCycle = (output * (pow(2, CDC_PWM_RESOLUTION) - 1)) / 100;
+            int PWMDutyCycle = (output * CDC_PWM_DUTY_MAXIMUM) / 100;
             int PWMChannel = controllerPin - 1;
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
             ledcWriteChannel(PWMChannel, PWMDutyCycle);
@@ -434,8 +434,8 @@ void dewController::updateOutput(int output)
         if (this->_currentOutput != previousOutput)
         {
 
-            PWMDutyCycle = (this->_currentOutput * (pow(2, CDC_PWM_RESOLUTION) - 1)) / 100;
-            LOG_DEBUG("updateOutput", "Output set to: " << PWMDutyCycle << " of " << (pow(2, CDC_PWM_RESOLUTION) - 1));
+            PWMDutyCycle = (this->_currentOutput * CDC_PWM_DUTY_MAXIMUM) / 100;
+            LOG_DEBUG("updateOutput", "Output set to: " << PWMDutyCycle << " of " << CDC_PWM_DUTY_MAXIMUM);
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
             ledcWriteChannel(CDC_CONTROLLER_PWM_CHANNEL, PWMDutyCycle);
 #else

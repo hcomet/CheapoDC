@@ -11,9 +11,13 @@
 #include <LittleFS.h>
 #include <TimeLib.h>
 #include <WiFi.h>
-#include <WiFiClient.h>
+//#include <WiFiClient.h>
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+#include <NetworkClientSecure.h>
+#include <esp32_cert_bundle.h>
+#endif
 #include <WebAuthentication.h>
 #include <Wire.h>
 //#include <Adafruit_SHT31.h>
@@ -35,16 +39,25 @@ const char *mymonthShortStr[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Ju
 String httpGETRequest(const char *serverName, int retryCount = 0)
 {
   HTTPClient http;
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+  NetworkClientSecure client;
+#endif
   String payload = "";
   int thisRetryCount = retryCount;
 
   LOG_DEBUG("httpGETRequest", "URL:" << serverName << " retry: " << thisRetryCount);
-
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+  client.setCACertBundle(x509_crt_bundle, x509_crt_bundle_len);
+#endif
   if (thisRetryCount <= CDC_DEFAULT_HTTP_REQ_RETRY)
   {
 
     // Your IP address with path or Domain name with URL path
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(4, 0, 0)
+    if (!http.begin(client, serverName))
+#else
     if (!http.begin(serverName))
+#endif
     {
       LOG_ERROR("httpGETRequest", "http.Begin failed: " << serverName << " on try: " << (thisRetryCount + 1));
       payload = httpGETRequest(serverName, (thisRetryCount + 1));
@@ -59,6 +72,7 @@ String httpGETRequest(const char *serverName, int retryCount = 0)
       {
         LOG_DEBUG("httpGETRequest", "HTTP response code: " << httpResponseCode);
         payload = http.getString();
+        LOG_INFO("httpGETRequest", http.)
       }
       else
       {
@@ -263,6 +277,8 @@ bool CDCSetup::SaveConfig(void)
 
   if (getConfigUpdated())
   {
+    unsigned int commandKey = 0;
+    bool continueProcessing = true;
 #if ARDUINOJSON_VERSION_MAJOR>=7
 	  JsonDocument doc;
 #else
@@ -277,20 +293,26 @@ bool CDCSetup::SaveConfig(void)
       return false;
     }
 
-    for (auto &[cmdTxt, cmdInfo] : CDCCommands)
+    while (continueProcessing)
     {
-      // String  cmd = String(cmdTxt.c_str());
-      int cmdNumber = cmdInfo.number;
-      bool saveInfo = cmdInfo.saveToConfig;
-
-      if (saveInfo)
+      CDCCommand *currentCommand = getNextCDCCommand(commandKey);
+      if (currentCommand != nullptr)
       {
-        String cmd = String(cmdTxt.c_str());
-        cmdResponse response = getCmdProcessor(cmd);
-        String value = response.response;
+        bool saveInfo = (bool) currentCommand->saveToConfig;
 
-        LOG_DEBUG("SaveConfig", "Add to doc: " << cmd << " value: " << value);
-        doc[cmd] = value;
+        if (saveInfo)
+        {
+          String cmd = String(currentCommand->name);
+          cmdResponse response = getCmdProcessor(cmd);
+          String value = response.response;
+
+          LOG_DEBUG("SaveConfig", "Add to doc: " << cmd << " value: " << value);
+          doc[cmd] = value;
+        }
+      }
+      else
+      {
+        continueProcessing = false;
       }
     }
 
@@ -424,7 +446,7 @@ bool CDCSetup::LoadConfig(void)
 #endif
   bool upgradeConfigFile = false;
   String upgradeString;
-
+  LOG_DEBUG("LoadConfig", "Starting LoadConfig");
 
   if (!theDController)
   {
@@ -454,18 +476,20 @@ bool CDCSetup::LoadConfig(void)
   clearCmdPostProcessQueue();
 #endif
 
+  LOG_DEBUG("LoadConfig", "Starting loop for file: " << file.name() << " doc is: " << config.size());
+  if (config.size() == 0 )
+  {
+    LOG_ERROR("LoadConfig", "Configuration file, " <<  file.name() << ", is an empty file.");
+  }
   for (JsonPair kv : config)
   {
     LOG_DEBUG("LoadConfig", "From config file: " << file.name() << " Key: " << kv.key().c_str() << " Value: " << kv.value().as<const char *>());
     if (!kv.value().isNull())
     {
-      std::map<std::string, CDCommand>::const_iterator pos = CDCCommands.find(kv.key().c_str());
-      if (pos != CDCCommands.end()) 
+      // setCmdProcessor will filter bad commands, no need to check here
+      if (!setCmdProcessor(String(kv.key().c_str()), String(kv.value().as<const char *>()), LOADCONFIG))
       {
-        bool loadValue = pos->second.saveToConfig;
-
-        if (loadValue)
-          setCmdProcessor(String(kv.key().c_str()), String(kv.value().as<const char *>()), LOADCONFIG);
+        LOG_ALERT("LoadConfig", "Invalid Config key value in file: " <<  kv.key().c_str() << " Value: " << kv.value().as<const char *>());
       }
       if (String(kv.key().c_str()).compareTo(String("WAPI")) == 0)
       {
@@ -478,6 +502,7 @@ bool CDCSetup::LoadConfig(void)
       LOG_ALERT("LoadConfig", "Config file value for: " << kv.key().c_str() << " is nullptr");
     }
   }
+  LOG_DEBUG("LoadConfig", "Loop done");
 
   // Check for V1 config file with Source API value and use it to import and set the Weather Source
   if (upgradeConfigFile) {

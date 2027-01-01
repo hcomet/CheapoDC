@@ -12,12 +12,13 @@
 #include "CDCWebSrvr.h"
 #include "CDCvars.h"
 #include "CDCSetup.h"
+#include "CDController.h"
 #if defined(CDC_ENABLE_CMDQUEUE) || defined(CDC_ENABLE_WEB_SOCKETS)
 #include "CDCommands.h"
 #endif
 
 char programName[] = "CheapoDC"; // Program name
-char programVersion[] = "2.3.1";  // program version
+char programVersion[] = "2.2.9";  // program version
 
 CDCSetup *theSetup; // main setup class
 dewController *theDController;

@@ -13,7 +13,7 @@
 #include "FS.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
-#include <map>
+#include <esp32_cert_bundle.h>
 //#include <esp_task_wdt.h>
 #include "CDCdefines.h"
 #include "CDCEasyLogger.h"
@@ -31,7 +31,10 @@ AsyncEventSource * CDCEvents;
 
 // Web based Firmware update 
 #ifdef CDC_ENABLE_HTTP_OTA
-esp32FOTA * CDCFota;
+esp32FOTA * CDCFota = nullptr;
+CryptoFileAsset * myRootCA = nullptr;
+CryptoMemAsset * codeSignRSAKey = nullptr;
+char *codeSignRSAKeyBuffer = nullptr;
 #endif
 bool updateFirmwareNow = false;
 char newFirmwareVersion[16] = "";
@@ -199,17 +202,18 @@ String htmlEscape(const char* inputString) {
 }
 
 String processor(const String &var) {
+  CDCCommand *cmdToProcess = findCDCCommand(var.c_str(), var.length());
   String response = String();
   cmdResponse getResponse;
-  int command;
+  uint8_t command;
 
-  if (CDCCommands.count(var.c_str()) == 0)
+  if (cmdToProcess == nullptr)
   {
     LOG_DEBUG("processor", "Command not found: " << var);
     return response;
   }
 
-  command = CDCCommands.at(var.c_str()).number;
+  command = cmdToProcess->number;
   
   getResponse = getCmdProcessor( var );
 
@@ -474,6 +478,12 @@ void setupServers(void) {
     request->send(LittleFS, "/CDCStyle.css", "text/css");
   });
 
+  CDCWebServer->on("/CDCStyle.css.gz", HTTP_GET, [](AsyncWebServerRequest *request){
+    AsyncWebServerResponse *response = request->beginResponse(LittleFS, "/CDCStyle.css.gz", "text/css");
+    response->addHeader("Content-Encoding", "gzip");
+    request->send(response);
+  });
+
   CDCWebServer->on("/config", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send(LittleFS, "/config.html", "text/html", false, processor);
   });
@@ -481,6 +491,12 @@ void setupServers(void) {
   // javascript 
   CDCWebServer->on("/CDCjs.js", HTTP_GET, [](AsyncWebServerRequest *request) {
    request->send(LittleFS, "/CDCjs.js", "text/javascript");
+  });
+
+  CDCWebServer->on("/CDCjs.js.gz", HTTP_GET, [](AsyncWebServerRequest *request) {
+    AsyncWebServerResponse *response = request->beginResponse(LittleFS, "/CDCjs.js.gz", "application/javascript");
+    response->addHeader("Content-Encoding", "gzip");
+    request->send(response);
   });
 
   // dashboard is default page
@@ -719,6 +735,38 @@ void CDCFotaUpdateErrorCB(int partition) {
   LOG_ALERT("CDCFotaErrorCB", message.c_str());
   CDCEvents->send( message, "error", millis());
 }
+
+bool loadcodeSignRSAKeyBuffer()
+{
+  size_t fileLength;
+  File file = LittleFS.open(CDC_CODE_SIG_KEY_FILE, "r");
+  if (!file)
+  {
+    LOG_DEBUG("loadcodeSignRSAKeyBuffer", "No Code Signing Key file found: " << CDC_CODE_SIG_KEY_FILE << " FW validation disabled.");
+    return false;
+  }
+
+  fileLength = file.size();
+  codeSignRSAKeyBuffer = (char*)malloc(fileLength + 1); 
+  if (!codeSignRSAKeyBuffer) {
+    LOG_DEBUG("loadcodeSignRSAKeyBuffer", "Key buffer allocation failure: " << fileLength << " + 1 bytes.");
+    file.close();
+    return false; // Out of heap memory
+  }
+
+  size_t bytesRead = file.read((uint8_t*)codeSignRSAKeyBuffer, fileLength);
+  file.close();
+
+  if (bytesRead != fileLength)
+  {
+    free(codeSignRSAKeyBuffer);
+    codeSignRSAKeyBuffer = nullptr;
+    return false;
+  }
+  
+  codeSignRSAKeyBuffer[bytesRead] = '\0'; // Safe null-terminator for text/JSON
+  return true;
+}
 #endif // CDC_ENABLE_HTTP_OTA
 
 // Set up HTTP OTA update for firmware
@@ -726,8 +774,9 @@ void CDCFotaUpdateErrorCB(int partition) {
 void setupHttpOTA() {
 #ifdef CDC_ENABLE_HTTP_OTA
   String CDCFotaID = String(String(programName) + "." + ESP.getChipModel());
+  bool validateFW = loadcodeSignRSAKeyBuffer();
   LOG_ALERT("setupHttpOTA", "Setting up HTTP-FOTA for: " << CDCFotaID);
-  CDCFota = new esp32FOTA( CDCFotaID.c_str(), programVersion, false);
+  CDCFota = new esp32FOTA( CDCFotaID.c_str(), programVersion, validateFW);
   
   // Set up the root CA for HTTPS
   File file = LittleFS.open(CDC_HTTP_OTA_ROOT_CA_FILE, "r");
@@ -735,14 +784,19 @@ void setupHttpOTA() {
   {
     // Use CA certs bundle supported by esp32FOTA
     LOG_DEBUG("setupHttpOTA", "No Root CA file found: " << CDC_HTTP_OTA_ROOT_CA_FILE << " Using default.");
-    CDCFota->useBundledCerts(true);
+    CDCFota->useCertificateBundle((uint8_t*)x509_crt_bundle, x509_crt_bundle_len);
   } else {
     // Use CA cert file from LittleFS
     file.close();
     LOG_ALERT("setupHttpOTA", "Root CA file found: " << CDC_HTTP_OTA_ROOT_CA_FILE << " Using it instead of default.");
     CDCFota->useBundledCerts(false);
-    CryptoFileAsset *MyRootCA =  new CryptoFileAsset(CDC_HTTP_OTA_ROOT_CA_FILE, &LittleFS);
-    CDCFota->setRootCA( MyRootCA );  
+    myRootCA =  new CryptoFileAsset(CDC_HTTP_OTA_ROOT_CA_FILE, &LittleFS);
+    CDCFota->setRootCA( myRootCA );  
+  }
+  if (validateFW)
+  {
+    codeSignRSAKey = new CryptoMemAsset("RSA Public Key", codeSignRSAKeyBuffer, strlen(codeSignRSAKeyBuffer)+1 );
+    CDCFota->setPubKey(codeSignRSAKey);
   }
   
   CDCFota->setManifestURL( theSetup->getHttpOTAURL() );
@@ -771,6 +825,21 @@ void setupHttpOTA() {
 
 void cleanupHttpOTA() {
 #ifdef CDC_ENABLE_HTTP_OTA
+  if (codeSignRSAKey)
+  {
+    delete codeSignRSAKey;
+    codeSignRSAKey = nullptr;
+  }
+  if (codeSignRSAKeyBuffer)
+  {
+    free(codeSignRSAKeyBuffer);
+    codeSignRSAKeyBuffer = nullptr;
+  }
+  if (myRootCA)
+  {
+    delete myRootCA;
+    myRootCA = nullptr;
+  }
   if (CDCFota) {
     delete CDCFota;
     CDCFota = nullptr;
@@ -813,6 +882,7 @@ void updateFirmware(void) {
             CDCEvents->send("Error: Restore data partition configuration files failed.", "error", millis());
             continueUpdate = false;
           }
+          LOG_ALERT("updateFirmware", "Restore configs competed.");
         }
       }
     }
